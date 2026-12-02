@@ -169,3 +169,124 @@ test('períodos dos filtros (21/10/2026 é uma quarta-feira)', () => {
   // segunda-feira: começa no próprio dia
   assert.equal(fmt(inicioPeriodo('semana', new Date(2026, 9, 26, 10))), '2026-10-26');
 });
+
+/* ---------- Novos recursos: sem arroz, observação por item, pratos, avulsos, telefone ---------- */
+import { limparParaCriar } from '../src/lib/order.js';
+
+const itensPorNome = new Map([
+  ['Arroz', { nome: 'Arroz' }],
+  ['Frango', { nome: 'Frango', acrescimo: 0 }],
+  ['Camarão', { nome: 'Camarão', acrescimo: 500 }],
+]);
+
+function pedidoNovoCompleto() {
+  const r = rascunhoVazio();
+  r.nome = 'Carolina';
+  r.telefone = '(31) 99999-8888';
+  r.tipo = 'retirada';
+  r.pagamento = 'pix';
+  r.marmitas = [
+    {
+      ...marmitaVazia(),
+      tamanho: 'G',
+      acompanhamentos: ['Feijão', 'Camarão'],
+      proteina: { nome: 'Frango', grupo: 'g1' },
+      proteinaEscolhida: true,
+      semArroz: true,
+      obsItens: { Feijão: 'pouco caldo', Frango: 'bem passado', Fantasma: 'some' },
+    },
+  ];
+  r.pratos = [{ tipo: 'pf', nome: 'Feijoada', tamanho: 'P', preco: 1800, obs: ' sem couve ' }];
+  r.bebidas = [{ nome: 'Suco de limão', volume: '300 ml', qtd: 1, precoUnit: 500 }];
+  r.avulsos = [{ grupo: 'Bomboniere', nome: 'Bombom', volume: '', qtd: 2, precoUnit: 150 }];
+  return r;
+}
+
+test('marmita com sem arroz e acréscimo de item: preço, observações e total', () => {
+  const res = finalizarRascunho(pedidoNovoCompleto(), config, itensPorNome);
+  assert.deepEqual(res.erros, []);
+  const m = res.pedido.marmitas[0];
+  assert.equal(m.precoBase, 2500);
+  assert.deepEqual(m.acrescimos.map((a) => [a.nome, a.valor]), [['Sem arroz', 100], ['Camarão', 500]]);
+  assert.equal(m.preco, 3100);
+  // observação de item que não foi escolhido não vai para o pedido
+  assert.deepEqual(m.obsItens, [
+    { item: 'Feijão', obs: 'pouco caldo' },
+    { item: 'Frango', obs: 'bem passado' },
+  ]);
+  assert.equal(res.pedido.telefone, '31999998888');
+  assert.equal(res.pedido.pratos[0].obs, 'sem couve');
+  assert.equal(res.pedido.subtotal, 3100 + 1800 + 500 + 300);
+  assert.equal(res.pedido.total, res.pedido.subtotal);
+});
+
+test('"Sem arroz" junto com arroz é recusado; telefone inválido é recusado', () => {
+  const r = pedidoNovoCompleto();
+  r.marmitas[0].acompanhamentos.push('Arroz branco');
+  let res = finalizarRascunho(r, config, itensPorNome);
+  assert.ok(res.erros.some((e) => e.includes('Sem arroz')));
+  r.marmitas[0].acompanhamentos.pop();
+  r.telefone = '123';
+  res = finalizarRascunho(r, config, itensPorNome);
+  assert.ok(res.erros.some((e) => e.includes('Telefone')));
+});
+
+test('pedido só com prato fechado ou só com bomboniere é válido; vazio não', () => {
+  const r = rascunhoVazio();
+  r.nome = 'Seu João';
+  r.tipo = 'retirada';
+  r.pagamento = 'dinheiro';
+  r.precisaTroco = false;
+  let res = finalizarRascunho(r, config);
+  assert.ok(res.erros.some((e) => e.includes('pelo menos um item')));
+  r.pratos = [{ tipo: 'porcao', nome: 'Tropeiro', tamanho: 'G', preco: 2200, obs: '' }];
+  res = finalizarRascunho(r, config);
+  assert.deepEqual(res.erros, []);
+  assert.equal(res.pedido.total, 2200);
+  r.pratos = [];
+  r.avulsos = [{ grupo: 'Bomboniere', nome: 'Bala', volume: '', qtd: 3, precoUnit: 50 }];
+  res = finalizarRascunho(r, config);
+  assert.equal(res.pedido.total, 150);
+});
+
+test('editar sem mexer em pedido novo não gera mudanças, e o histórico descreve os novos campos', () => {
+  const salvo = finalizarRascunho(pedidoNovoCompleto(), config, itensPorNome).pedido;
+  const r = rascunhoDePedido(salvo, config);
+  const igual = finalizarRascunho(r, config, itensPorNome);
+  assert.deepEqual(descreverMudancas(pedidoSalvavel(salvo), igual.pedido), []);
+
+  r.marmitas[0].semArroz = false;
+  r.marmitas[0].obsItens.Feijão = 'sem caldo';
+  r.pratos[0].obs = 'sem couve e sem laranja';
+  r.avulsos[0].qtd = 4;
+  r.telefone = '31988887777';
+  const novo = finalizarRascunho(r, config, itensPorNome);
+  const txt = descreverMudancas(pedidoSalvavel(salvo), novo.pedido).join('\n');
+  for (const t of [
+    'acréscimo removido: Sem arroz',
+    'observação de Feijão: pouco caldo → sem caldo',
+    'Removido: Prato fechado: Feijoada (Pequena)',
+    'Adicionado: Prato fechado: Feijoada (Pequena) — obs.: sem couve e sem laranja',
+    'Item avulso Bombom: 2x → 4x',
+    'Telefone:',
+    'Total:',
+  ]) {
+    assert.ok(txt.includes(t), `faltou: ${t}\n${txt}`);
+  }
+});
+
+test('pedido antigo (sem campos novos) abre no editor e não acusa mudanças', () => {
+  const antigo = pedidoBase();
+  const r = rascunhoDePedido(antigo, config);
+  const res = finalizarRascunho(r, config, itensPorNome);
+  assert.deepEqual(res.erros, []);
+  assert.deepEqual(descreverMudancas(pedidoSalvavel(antigo), res.pedido), []);
+  assert.equal(res.pedido.total, 4100);
+});
+
+test('ao criar, campos opcionais vazios não são enviados (regras antigas continuam aceitando)', () => {
+  const p = { nome: 'A', telefone: '', pratos: [], avulsos: [], marmitas: [{}], bebidas: [] };
+  assert.deepEqual(Object.keys(limparParaCriar(p)).sort(), ['bebidas', 'marmitas', 'nome']);
+  const q = { nome: 'A', telefone: '31999998888', pratos: [{}], avulsos: [{}], marmitas: [], bebidas: [] };
+  assert.deepEqual(Object.keys(limparParaCriar(q)).sort(), ['avulsos', 'bebidas', 'marmitas', 'nome', 'pratos', 'telefone']);
+});

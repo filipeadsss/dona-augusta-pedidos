@@ -1,6 +1,7 @@
 import { formatBRL } from './money.js';
-import { TAMANHOS, PAGAMENTOS } from './defaults.js';
+import { TAMANHOS, TAMANHOS_PRATO, PAGAMENTOS } from './defaults.js';
 import { calcularTroco } from './pricing.js';
+import { formatarTelefone } from './clientes.js';
 
 // Aceita "(31) 99999-9999" ou "5531999999999" e devolve só dígitos com DDI 55.
 export function numeroWhatsApp(bruto) {
@@ -21,6 +22,7 @@ export function montarMensagem({ restaurante, pedido, ref }) {
   L.push(`*Novo pedido* (código ${ref})`);
   L.push('');
   L.push(`Nome: ${pedido.nome}`);
+  if (pedido.telefone) L.push(`Telefone: ${formatarTelefone(pedido.telefone)}`);
   if (pedido.tipo === 'retirada') {
     L.push('*RETIRADA no restaurante*');
   } else {
@@ -39,8 +41,17 @@ export function montarMensagem({ restaurante, pedido, ref }) {
   pedido.marmitas.forEach((m, i) => {
     L.push('');
     L.push(`*Marmita ${i + 1}* - ${TAMANHOS[m.tamanho]} (${formatBRL(m.preco)})`);
-    L.push(`Acompanhamentos: ${m.acompanhamentos.length ? m.acompanhamentos.join(', ') : 'nenhum'}`);
-    L.push(`Proteína: ${m.proteina ? m.proteina.nome : 'sem proteína'}`);
+    (m.acrescimos || []).forEach((a) => L.push(`${a.nome} (+${formatBRL(a.valor)})`));
+    const obs = new Map((m.obsItens || []).map((o) => [o.item, o.obs]));
+    const comObs = (nome) => (obs.get(nome) ? `${nome} (${obs.get(nome)})` : nome);
+    L.push(`Acompanhamentos: ${m.acompanhamentos.length ? m.acompanhamentos.map(comObs).join(', ') : 'nenhum'}`);
+    L.push(`Proteína: ${m.proteina ? comObs(m.proteina.nome) : 'sem proteína'}`);
+  });
+
+  (pedido.pratos || []).forEach((p) => {
+    L.push('');
+    L.push(`*${p.tipo === 'porcao' ? 'Porção' : 'Prato fechado'}* - ${p.nome} (${TAMANHOS_PRATO[p.tamanho]}) - ${formatBRL(p.preco)}`);
+    if (p.obs) L.push(`Observação: ${p.obs}`);
   });
 
   if (pedido.bebidas.length) {
@@ -48,6 +59,14 @@ export function montarMensagem({ restaurante, pedido, ref }) {
     L.push('*Bebidas*');
     pedido.bebidas.forEach((b) => {
       L.push(`${b.qtd}x ${b.nome}${b.volume ? ` ${b.volume}` : ''} - ${formatBRL(b.precoUnit * b.qtd)}`);
+    });
+  }
+
+  if ((pedido.avulsos || []).length) {
+    L.push('');
+    L.push('*Outros itens*');
+    pedido.avulsos.forEach((a) => {
+      L.push(`${a.qtd}x ${a.nome}${a.volume ? ` ${a.volume}` : ''} - ${formatBRL(a.precoUnit * a.qtd)}`);
     });
   }
 
@@ -61,6 +80,7 @@ export function montarMensagem({ restaurante, pedido, ref }) {
   );
 
   L.push(`Pagamento: ${PAGAMENTOS[pedido.pagamento]}`);
+  if (pedido.pagamento === 'pix') L.push('Vou enviar o comprovante do Pix por aqui.');
   if (pedido.pagamento === 'dinheiro') {
     if (pedido.trocoPara) {
       const t = calcularTroco(pedido.total, pedido.trocoPara);
@@ -71,7 +91,7 @@ export function montarMensagem({ restaurante, pedido, ref }) {
   }
   if (pedido.observacoes) {
     L.push('');
-    L.push(`Observações: ${pedido.observacoes}`);
+    L.push(`Observação: ${pedido.observacoes}`);
   }
   return L.join('\n');
 }

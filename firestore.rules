@@ -1,7 +1,8 @@
 rules_version = '2';
 
 // Cole estas regras em: Firebase Console > Firestore Database > Regras > Publicar.
-// ANTES de publicar, troque o e-mail abaixo pelos e-mails (Google) que podem usar o painel.
+// ANTES de publicar, troque os e-mails abaixo pelos e-mails que podem usar o painel
+// (conta Google ou e-mail/senha já verificado).
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -9,15 +10,16 @@ service cloud.firestore {
       return request.auth != null
         && request.auth.token.email_verified == true
         && request.auth.token.email in [
-          'TROQUE-PELO-EMAIL-DO-RESPONSAVEL@gmail.com'
+          'TROQUE-PELO-EMAIL-DO-RESPONSAVEL@gmail.com',
+          'TROQUE-PELO-EMAIL-DO-SEGUNDO-RESPONSAVEL@exemplo.com'
         ];
     }
 
     function pedidoValido() {
       let d = request.resource.data;
       return d.keys().hasOnly([
-          'nome', 'tipo', 'endereco', 'taxaEntrega', 'taxaAConfirmar', 'pagamento',
-          'trocoPara', 'marmitas', 'bebidas', 'observacoes', 'subtotal', 'total',
+          'nome', 'telefone', 'tipo', 'endereco', 'taxaEntrega', 'taxaAConfirmar', 'pagamento',
+          'trocoPara', 'marmitas', 'pratos', 'bebidas', 'avulsos', 'observacoes', 'subtotal', 'total',
           'status', 'createdAt'
         ])
         && d.keys().hasAll([
@@ -32,7 +34,10 @@ service cloud.firestore {
         && (d.taxaEntrega == null || (d.taxaEntrega is int && d.taxaEntrega >= 0 && d.taxaEntrega < 100000))
         && d.marmitas is list && d.marmitas.size() <= 20
         && d.bebidas is list && d.bebidas.size() <= 30
-        && (d.marmitas.size() + d.bebidas.size()) >= 1
+        && (!('telefone' in d) || (d.telefone is string && d.telefone.size() <= 20))
+        && (!('pratos' in d) || (d.pratos is list && d.pratos.size() <= 30))
+        && (!('avulsos' in d) || (d.avulsos is list && d.avulsos.size() <= 30))
+        && (d.marmitas.size() + d.bebidas.size() + d.get('pratos', []).size() + d.get('avulsos', []).size()) >= 1
         && d.subtotal is int && d.subtotal > 0 && d.subtotal < 1000000
         && d.total is int && d.total > 0 && d.total < 1000000
         && (!('observacoes' in d) || (d.observacoes is string && d.observacoes.size() <= 300))
@@ -55,6 +60,13 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow create: if pedidoValido();
       allow read, update, delete: if isAdmin();
+    }
+
+    // Clientes cadastrados pelo restaurante. O documento é o telefone (só números, 10 ou 11 dígitos):
+    // o cliente consegue buscar UM cadastro se souber o telefone, mas ninguém consegue listar todos.
+    match /clientes/{telefone} {
+      allow get: if telefone.matches('[0-9]{10,11}');
+      allow list, write: if isAdmin();
     }
 
     // Contador do número da comanda

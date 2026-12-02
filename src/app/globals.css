@@ -155,28 +155,59 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 3px s
 .table-edit { display: grid; grid-template-columns: 1fr 120px auto; gap: 8px; margin: 8px 0; align-items: center; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 
+/* Novos estilos da tela do cliente e do painel */
+.secoes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.secao {
+  appearance: none; font: inherit; font-weight: 700; min-height: 56px; padding: 8px 6px;
+  border-radius: 14px; border: 2px solid var(--line); background: #fff; color: var(--ink); cursor: pointer; text-align: center;
+}
+.secao.on { border-color: var(--brand); background: var(--brand); color: #fff; }
+.secao:disabled { opacity: 0.45; cursor: not-allowed; }
+.secao .price { display: block; font-size: 13px; font-weight: 400; }
+.obs-item { display: flex; align-items: center; gap: 8px; margin: 6px 0 0 6px; }
+.obs-item label { font-weight: 700; flex: 0 0 auto; max-width: 45%; font-size: 16px; }
+.obs-item input { min-height: 44px; }
+.pixbox { background: #ecfdf5; border: 2px solid #86efac; border-radius: 12px; padding: 12px; margin: 12px 0; }
+.pixbox .pixchave { word-break: break-all; font-size: 20px; margin: 4px 0; }
+.pixaviso { color: var(--ok); }
+.busca-cliente { position: relative; }
+.sugestoes { border: 2px solid var(--line); border-radius: 12px; background: #fff; margin-top: 4px; overflow: hidden; }
+.sugestoes button { display: block; width: 100%; text-align: left; font: inherit; padding: 12px; background: #fff; border: 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.sugestoes button:last-child { border-bottom: 0; }
+.sugestoes button:hover { background: var(--brand-soft); }
+.order-nome { font-size: 26px; font-weight: 800; line-height: 1.15; margin: 2px 0; }
+.order-meta { font-size: 18px; }
+.order-end { font-size: 17px; margin-top: 2px; }
+.order-pag { font-size: 16px; margin-top: 2px; }
+
 /* Comanda térmica */
 .comanda { display: none; }
 
 @media print {
   .no-print { display: none !important; }
   .comanda { display: block !important; }
-  html, body { background: #fff !important; margin: 0; padding: 0; font-size: 12px; }
+  html, body { background: #fff !important; margin: 0; padding: 0; font-size: 15px; }
+  /* Letra "em pé" (estreita e alta), estilo WhatsApp, sem negrito: o traço mais forte vem do contorno. */
   .comanda {
     color: #000;
-    font-family: 'Courier New', monospace;
-    font-size: 12px;
-    line-height: 1.3;
+    font-family: 'Roboto Condensed', 'Arial Narrow', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+    font-stretch: condensed;
+    font-weight: 400;
+    font-size: 16px;
+    line-height: 1.25;
     padding: 0;
-    font-weight: 700;
+    -webkit-text-stroke: 0.4px #000;
   }
-  .comanda, .comanda * { font-weight: 700 !important; }
-  .comanda h1 { font-size: 15px; text-align: center; margin: 0 0 2px; }
+  .comanda b, .comanda strong { font-weight: 400; }
+  .comanda h1 { font-size: 20px; text-align: center; margin: 0 0 2px; font-weight: 400; -webkit-text-stroke: 0.6px #000; }
   .comanda .sep { border-top: 1px dashed #000; margin: 6px 0; }
-  .comanda .big { font-size: 15px; font-weight: 800; }
-  .comanda .copia { text-align: center; font-weight: 800; border: 2px solid #000; margin: 4px 0; padding: 2px; }
+  .comanda .big { font-size: 18px; font-weight: 400; -webkit-text-stroke: 0.6px #000; text-transform: uppercase; }
+  .comanda .cliente { font-size: 26px; line-height: 1.15; font-weight: 700; text-transform: uppercase; -webkit-text-stroke: 0.2px #000; margin: 2px 0; }
+  .comanda .destaque { font-size: 17px; -webkit-text-stroke: 0.7px #000; }
+  .comanda .copia { text-align: center; border: 2px solid #000; margin: 4px 0; padding: 2px; -webkit-text-stroke: 0.6px #000; }
   .comanda .linha { display: flex; justify-content: space-between; gap: 6px; }
-  .comanda .bloco { margin: 4px 0; page-break-inside: avoid; }
-  .comanda .item { font-size: 13px; padding-left: 4mm; text-indent: -4mm; margin: 1px 0; }
-  .comanda .proteina { font-size: 14px; font-weight: 800; margin: 4px 0 2px; }
+  .comanda .bloco { margin: 6px 0; page-break-inside: avoid; }
+  .comanda .item { font-size: 18px; padding-left: 4mm; text-indent: -4mm; margin: 2px 0; }
+  .comanda .obs { font-size: 17px; -webkit-text-stroke: 0.6px #000; }
+  .comanda .proteina { font-size: 19px; margin: 5px 0 3px; -webkit-text-stroke: 0.6px #000; }
 }

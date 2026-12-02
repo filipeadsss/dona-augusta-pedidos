@@ -1,12 +1,13 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { Timestamp, addDoc, arrayUnion, collection, doc, increment, runTransaction, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { useEffect, useMemo, useState } from 'react';
+import { Timestamp, addDoc, arrayUnion, collection, doc, increment, runTransaction, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import PedidoEditor from './PedidoEditor';
-import { PAGAMENTOS, TAMANHOS, rotuloStatus } from '@/lib/defaults';
+import { PAGAMENTOS, TAMANHOS, TAMANHOS_PRATO, rotuloStatus } from '@/lib/defaults';
 import { formatBRL } from '@/lib/money';
 import { calcularTroco, verificarPedido } from '@/lib/pricing';
-import { descreverMudancas, pedidoSalvavel } from '@/lib/order';
+import { descreverMudancas, limparParaCriar, pedidoSalvavel } from '@/lib/order';
+import { enderecoEmTexto, formatarTelefone } from '@/lib/clientes';
 
 export const FILTROS = [
   ['ativos', 'Em andamento'],
@@ -19,6 +20,21 @@ export const FILTROS = [
 
 const hora = (o) => (o.createdAt?.toDate ? o.createdAt.toDate() : null);
 const quando = (t) => (t?.toDate ? t.toDate().toLocaleString('pt-BR') : '');
+
+// "14:32" se for de hoje; "12/12 14:32" nos outros dias
+function horario(d) {
+  if (!d) return 'agora';
+  const h = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? h : `${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} ${h}`;
+}
+
+const ATIVO = ['novo', 'confirmado', 'preparo', 'pronto', 'saiu'];
+
+function enderecoCompleto(o) {
+  const e = o.endereco || {};
+  const base = enderecoEmTexto(e);
+  return [base, e.referencia ? `ref.: ${e.referencia}` : ''].filter(Boolean).join(' · ');
+}
 
 function proximoStatus(o) {
   if (o.status === 'confirmado') return { para: 'preparo', texto: 'Começar a preparar' };
@@ -44,11 +60,19 @@ async function numerar(fb, id, extra, entrada) {
   });
 }
 
-export default function Pedidos({ fb, email, pedidos, config, items, filtro, setFiltro, onPrint, silenciarAte }) {
+export default function Pedidos({ fb, email, pedidos, config, items, clientes, novoPara, onNovoParaUsado, filtro, setFiltro, onPrint, silenciarAte }) {
   const [aberto, setAberto] = useState(null);
   const [historicoAberto, setHistoricoAberto] = useState(null);
-  const [editor, setEditor] = useState(null); // { pedido } | { pedido: null }
+  const [editor, setEditor] = useState(null); // { pedido, cliente }
   const [msg, setMsg] = useState('');
+
+  // Veio da aba Clientes ("Fazer pedido"): abre o editor já com os dados do cliente.
+  useEffect(() => {
+    if (novoPara) {
+      setEditor({ pedido: null, cliente: novoPara });
+      if (onNovoParaUsado) onNovoParaUsado();
+    }
+  }, [novoPara]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const validos = useMemo(() => pedidos.filter((p) => p.status !== 'cancelado'), [pedidos]);
   const somaPeriodo = useMemo(() => validos.reduce((s, p) => s + (Number.isInteger(p.total) ? p.total : 0), 0), [validos]);
@@ -82,10 +106,32 @@ export default function Pedidos({ fb, email, pedidos, config, items, filtro, set
     mudarStatus(o, 'cancelado');
   }
 
-  async function salvarEdicao(o, novo) {
+  // Guarda ou atualiza o cadastro do cliente (documento = telefone só com números).
+  async function guardarCliente(pedido) {
+    if (!pedido.telefone) return;
+    const e = pedido.endereco || {};
+    await setDoc(doc(fb.db, 'clientes', pedido.telefone), {
+      nome: pedido.nome,
+      telefone: pedido.telefone,
+      endereco: pedido.tipo === 'entrega' ? e : {},
+      atualizadoEm: serverTimestamp(),
+    });
+  }
+
+  async function salvarEdicao(o, novo, opcoes) {
     setMsg('');
     const mudancas = descreverMudancas(pedidoSalvavel(o), novo);
     if (mudancas.length === 0) {
+      if (opcoes?.salvarCliente) {
+        try {
+          await guardarCliente(novo);
+          setEditor(null);
+          setMsg('Cadastro do cliente salvo.');
+        } catch (e) {
+          setMsg('Não consegui salvar o cadastro do cliente.');
+        }
+        return;
+      }
       setMsg('Nenhuma alteração para salvar.');
       return;
     }
@@ -96,24 +142,39 @@ export default function Pedidos({ fb, email, pedidos, config, items, filtro, set
         precisaReimprimir: Boolean(o.numero),
         historico: arrayUnion(entrada('edicao', mudancas)),
       });
+      let aviso = '';
+      if (opcoes?.salvarCliente) {
+        try {
+          await guardarCliente(novo);
+        } catch (e) {
+          aviso = ' (o cadastro do cliente não foi salvo)';
+        }
+      }
       setEditor(null);
       setAberto(o.id);
       setMsg(
-        o.numero
+        (o.numero
           ? 'Pedido atualizado. Reimprima a comanda e avise o cliente pelo WhatsApp sobre a mudança.'
-          : 'Pedido atualizado.'
+          : 'Pedido atualizado.') + aviso
       );
     } catch (e) {
       setMsg('Não consegui salvar as alterações. Tente de novo.');
     }
   }
 
-  async function criarPedido(novo) {
+  async function criarPedido(novo, opcoes) {
     setMsg('');
     if (silenciarAte) silenciarAte.current = Date.now() + 10000;
     try {
-      const ref = await addDoc(collection(fb.db, 'orders'), { ...novo, status: 'novo', createdAt: serverTimestamp() });
+      const ref = await addDoc(collection(fb.db, 'orders'), { ...limparParaCriar(novo), status: 'novo', createdAt: serverTimestamp() });
       const numero = await numerar(fb, ref.id, { origem: 'painel' }, entrada('criacao', [`Pedido criado pelo painel (${email})`]));
+      if (opcoes?.salvarCliente) {
+        try {
+          await guardarCliente(novo);
+        } catch (e) {
+          setMsg('Pedido criado, mas não consegui salvar o cadastro do cliente.');
+        }
+      }
       setEditor(null);
       onPrint({ ...novo, id: ref.id, numero, status: 'confirmado', origem: 'painel', createdAt: Timestamp.now() }, false);
     } catch (e) {
@@ -125,10 +186,12 @@ export default function Pedidos({ fb, email, pedidos, config, items, filtro, set
     return (
       <PedidoEditor
         pedido={editor.pedido}
+        cliente={editor.cliente}
         config={config}
         items={items}
+        clientes={clientes || []}
         onCancelar={() => setEditor(null)}
-        onSalvar={(novo) => (editor.pedido ? salvarEdicao(editor.pedido, novo) : criarPedido(novo))}
+        onSalvar={(novo, opcoes) => (editor.pedido ? salvarEdicao(editor.pedido, novo, opcoes) : criarPedido(novo, opcoes))}
       />
     );
   }
@@ -156,19 +219,30 @@ export default function Pedidos({ fb, email, pedidos, config, items, filtro, set
         const avisos = verificarPedido(o, config);
         const prox = proximoStatus(o);
         const troco = o.pagamento === 'dinheiro' && o.trocoPara ? calcularTroco(o.total, o.trocoPara) : null;
-        const expandido = aberto === o.id || o.status === 'novo';
+        const expandido = aberto === o.id || ATIVO.includes(o.status);
         const historico = [...(o.historico || [])].sort((a, b) => (b.em?.toMillis?.() ?? 0) - (a.em?.toMillis?.() ?? 0));
         return (
           <div className={`card order ${o.status}`} key={o.id}>
-            <div className="row spread" onClick={() => setAberto(aberto === o.id ? null : o.id)} style={{ cursor: 'pointer' }}>
-              <div>
-                <b>{o.numero ? `#${o.numero}` : `Código ${o.id.slice(0, 5).toUpperCase()}`}</b>{' '}
-                <span className={`badge ${o.status}`}>{rotuloStatus(o.status, o.tipo)}</span>{' '}
-                {o.edicoes > 0 && <span className="badge">Editado</span>}{' '}
-                {o.origem === 'painel' && <span className="badge">Feito no painel</span>}{' '}
-                {o.precisaReimprimir && <span className="badge novo">Reimprimir comanda</span>}
-                <div>{o.nome} · {o.tipo === 'entrega' ? `Entrega (${o.endereco?.bairro || ''})` : 'Retirada'}</div>
-                <div className="small muted">{d ? d.toLocaleString('pt-BR') : 'agora'}</div>
+            <div className="row spread" onClick={() => setAberto(aberto === o.id ? null : o.id)} style={{ cursor: 'pointer', alignItems: 'flex-start' }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="small muted">
+                  {o.numero ? `#${o.numero}` : `Código ${o.id.slice(0, 5).toUpperCase()}`}{' '}
+                  <span className={`badge ${o.status}`}>{rotuloStatus(o.status, o.tipo)}</span>{' '}
+                  {o.edicoes > 0 && <span className="badge">Editado</span>}{' '}
+                  {o.origem === 'painel' && <span className="badge">Feito no painel</span>}{' '}
+                  {o.precisaReimprimir && <span className="badge novo">Reimprimir comanda</span>}
+                </div>
+                <div className="order-nome">{o.nome}</div>
+                <div className="order-meta">
+                  <b>{o.tipo === 'entrega' ? 'Entrega' : 'Retirada'}</b> · {horario(d)}
+                  {o.telefone ? <span className="muted small"> · {formatarTelefone(o.telefone)}</span> : null}
+                </div>
+                {o.tipo === 'entrega' && <div className="order-end">{enderecoCompleto(o)}</div>}
+                <div className="order-pag">
+                  Pagamento: <b>{PAGAMENTOS[o.pagamento]}</b>
+                  {troco?.ok ? <> · troco para {formatBRL(o.trocoPara)} (levar {formatBRL(troco.troco)})</> : null}
+                  {o.pagamento === 'dinheiro' && !o.trocoPara ? ' · sem troco' : ''}
+                </div>
               </div>
               <b style={{ fontSize: 22 }}>{formatBRL(o.total)}</b>
             </div>
@@ -180,38 +254,50 @@ export default function Pedidos({ fb, email, pedidos, config, items, filtro, set
             )}
 
             {expandido && (
-              <div style={{ marginTop: 10 }}>
+              <div style={{ marginTop: 10, borderTop: '1px solid var(--line)', paddingTop: 6 }}>
                 {o.marmitas.map((m, i) => (
                   <div className="item-line" key={i} style={{ alignItems: 'flex-start' }}>
                     <div>
                       <b>Marmita {i + 1} — {TAMANHOS[m.tamanho]}</b>
                       <div className="small">{m.acompanhamentos.length ? m.acompanhamentos.join(', ') : 'Sem acompanhamentos'}</div>
                       <div className="small"><b>{m.proteina ? m.proteina.nome : 'SEM PROTEÍNA'}</b></div>
+                      {(m.acrescimos || []).map((a) => (
+                        <div className="small" key={a.ref}><b>{a.nome}</b> (+{formatBRL(a.valor)})</div>
+                      ))}
+                      {(m.obsItens || []).map((x) => (
+                        <div className="small muted" key={x.item}>{x.item}: <b>{x.obs}</b></div>
+                      ))}
                     </div>
                     <span>{formatBRL(m.preco)}</span>
                   </div>
                 ))}
+                {(o.pratos || []).map((p, i) => (
+                  <div className="item-line" key={`p${i}`} style={{ alignItems: 'flex-start' }}>
+                    <div>
+                      <b>{p.tipo === 'porcao' ? 'Porção' : 'Prato fechado'} — {p.nome}</b> ({TAMANHOS_PRATO[p.tamanho]})
+                      {p.obs ? <div className="small muted">Obs.: <b>{p.obs}</b></div> : null}
+                    </div>
+                    <span>{formatBRL(p.preco)}</span>
+                  </div>
+                ))}
                 {o.bebidas.map((b, i) => (
-                  <div className="item-line" key={i}>
+                  <div className="item-line" key={`b${i}`}>
                     <span>{b.qtd}x {b.nome} {b.volume}</span>
                     <span>{formatBRL(b.precoUnit * b.qtd)}</span>
                   </div>
                 ))}
+                {(o.avulsos || []).map((a, i) => (
+                  <div className="item-line" key={`a${i}`}>
+                    <span>{a.qtd}x {a.nome} {a.volume}</span>
+                    <span>{formatBRL(a.precoUnit * a.qtd)}</span>
+                  </div>
+                ))}
                 {o.tipo === 'entrega' && (
                   <p className="small">
-                    {o.endereco?.rua}, {o.endereco?.numero} — {o.endereco?.bairro}
-                    {o.endereco?.complemento ? ` · ${o.endereco.complemento}` : ''}
-                    {o.endereco?.referencia ? ` · ref.: ${o.endereco.referencia}` : ''}
-                    <br />
                     Entrega: {o.taxaAConfirmar ? <b>TAXA A CONFIRMAR com o cliente</b> : formatBRL(o.taxaEntrega)}
                   </p>
                 )}
-                <p className="small">
-                  Pagamento: <b>{PAGAMENTOS[o.pagamento]}</b>
-                  {troco?.ok ? <> · troco para {formatBRL(o.trocoPara)} (levar {formatBRL(troco.troco)})</> : null}
-                  {o.pagamento === 'dinheiro' && !o.trocoPara ? ' · sem troco' : ''}
-                </p>
-                {o.observacoes && <p className="small"><b>Recado:</b> {o.observacoes}</p>}
+                {o.observacoes && <p className="small"><b>Observação:</b> {o.observacoes}</p>}
                 {avisos.length > 0 && (
                   <div className="alert small"><b>Conferir valores:</b><ul>{avisos.map((a, i) => <li key={i}>{a}</li>)}</ul></div>
                 )}

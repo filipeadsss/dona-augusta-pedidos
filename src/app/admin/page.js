@@ -12,6 +12,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   increment,
   limit,
@@ -28,12 +29,13 @@ import { getFirebase, firebaseConfigurado } from '@/lib/firebase';
 import SetupNotice from '@/components/SetupNotice';
 import Comanda from '@/components/Comanda';
 import Pedidos from '@/components/Pedidos';
+import Clientes from '@/components/Clientes';
 import { inicioPeriodo } from '@/lib/periodos';
 import {
-  CATEGORIAS_ACOMP,
-  CATEGORIAS_BEBIDA,
   SEED_ITEMS,
   DEFAULT_CONFIG,
+  TIPOS_CHAVE_PIX,
+  TIPOS_GRUPO,
   mesclarConfig,
 } from '@/lib/defaults';
 import { centavosParaCampo, formatBRL, parseReais } from '@/lib/money';
@@ -53,6 +55,9 @@ export default function Admin() {
   const silenciarAte = useRef(0);
   const [filtro, setFiltro] = useState('ativos');
   const [novos, setNovos] = useState(0);
+  const [clientes, setClientes] = useState([]);
+  const [novoPara, setNovoPara] = useState(null);
+  const [msgConfig, setMsgConfig] = useState('');
 
   useEffect(() => {
     document.title = 'Painel — Restaurante Dona Augusta';
@@ -76,10 +81,12 @@ export default function Admin() {
     const u2 = onSnapshot(collection(fb.db, 'items'), (s) => setItems(s.docs.map((d) => ({ id: d.id, ...d.data() }))), negado);
     // Contador de pedidos novos (independe do filtro da lista): alimenta o aviso sonoro e o título.
     const u3 = onSnapshot(query(collection(fb.db, 'orders'), where('status', '==', 'novo')), (s) => setNovos(s.size), negado);
+    const u4 = onSnapshot(collection(fb.db, 'clientes'), (s) => setClientes(s.docs.map((d) => ({ telefone: d.id, ...d.data() }))), () => {});
     return () => {
       u1();
       u2();
       u3();
+      u4();
     };
   }, [fb, user]);
 
@@ -178,6 +185,7 @@ export default function Admin() {
           <button className={`tab ${aba === 'pedidos' ? 'on' : ''}`} onClick={() => setAba('pedidos')}>
             Pedidos{novos > 0 ? ` (${novos} novo${novos > 1 ? 's' : ''})` : ''}
           </button>
+          <button className={`tab ${aba === 'clientes' ? 'on' : ''}`} onClick={() => setAba('clientes')}>Clientes</button>
           <button className={`tab ${aba === 'cardapio' ? 'on' : ''}`} onClick={() => setAba('cardapio')}>Cardápio de hoje</button>
           <button className={`tab ${aba === 'config' ? 'on' : ''}`} onClick={() => setAba('config')}>Configurações</button>
         </div>
@@ -189,14 +197,28 @@ export default function Admin() {
             pedidos={pedidos}
             config={cfg}
             items={items}
+            clientes={clientes}
+            novoPara={novoPara}
+            onNovoParaUsado={() => setNovoPara(null)}
             filtro={filtro}
             setFiltro={setFiltro}
             silenciarAte={silenciarAte}
             onPrint={(pedido, copia) => setImprimir({ pedido, copia })}
           />
         )}
-        {aba === 'cardapio' && <Cardapio fb={fb} items={items} configExiste={config !== false && config !== null} />}
-        {aba === 'config' && <Configuracoes key={JSON.stringify(config)} fb={fb} config={cfg} />}
+        {aba === 'clientes' && (
+          <Clientes
+            fb={fb}
+            config={cfg}
+            clientes={clientes}
+            onNovoPedido={(c) => {
+              setNovoPara(c);
+              setAba('pedidos');
+            }}
+          />
+        )}
+        {aba === 'cardapio' && <Cardapio fb={fb} items={items} cfg={cfg} configExiste={config !== false && config !== null} />}
+        {aba === 'config' && <Configuracoes key={JSON.stringify(config)} fb={fb} config={cfg} msg={msgConfig} setMsg={setMsgConfig} />}
       </div>
 
       {imprimir && (
@@ -258,8 +280,74 @@ function Login({ fb }) {
 
 /* --------------------------------------------------------------- Cardápio */
 
-function Cardapio({ fb, items, configExiste }) {
+const novoIdGrupo = () => `g-${Date.now().toString(36)}`;
+
+function Cardapio({ fb, items, cfg, configExiste }) {
   const [msg, setMsg] = useState('');
+  const [novoNome, setNovoNome] = useState('');
+  const [novoTipo, setNovoTipo] = useState('acomp');
+  const grupos = cfg.grupos;
+
+  async function salvarGrupos(lista) {
+    const limpa = lista.map((g, i) => {
+      const o = { id: g.id, nome: g.nome, tipo: g.tipo, ordem: i + 1 };
+      if (g.fixo) o.fixo = true;
+      return o;
+    });
+    try {
+      await setDoc(doc(fb.db, 'config', 'restaurante'), { grupos: limpa }, { merge: true });
+      return true;
+    } catch (e) {
+      setMsg('Não consegui salvar os grupos. Tente de novo.');
+      return false;
+    }
+  }
+
+  async function moverGrupo(i, dir) {
+    const lista = [...grupos];
+    const j = i + dir;
+    if (j < 0 || j >= lista.length) return;
+    [lista[i], lista[j]] = [lista[j], lista[i]];
+    await salvarGrupos(lista);
+  }
+
+  async function renomearGrupo(id, nome) {
+    const n = nome.trim();
+    if (!n) return false;
+    return salvarGrupos(grupos.map((g) => (g.id === id ? { ...g, nome: n } : g)));
+  }
+
+  async function apagarGrupo(g) {
+    const usado = items.some((i) => i.categoria === g.id || i.grupo === g.id);
+    if (g.fixo) {
+      setMsg('Este grupo é fixo e não pode ser apagado (você pode mudar o nome e a posição).');
+      return;
+    }
+    if (usado) {
+      setMsg(`O grupo "${g.nome}" ainda tem itens. Apague os itens antes de apagar o grupo.`);
+      return;
+    }
+    if (!window.confirm(`Apagar o grupo "${g.nome}"?`)) return;
+    await salvarGrupos(grupos.filter((x) => x.id !== g.id));
+  }
+
+  async function adicionarGrupo(ev) {
+    ev.preventDefault();
+    setMsg('');
+    const n = novoNome.trim();
+    if (!n) {
+      setMsg('Escreva o nome do novo grupo.');
+      return;
+    }
+    if (grupos.some((g) => g.nome.toLowerCase() === n.toLowerCase())) {
+      setMsg('Já existe um grupo com esse nome.');
+      return;
+    }
+    if (await salvarGrupos([...grupos, { id: novoIdGrupo(), nome: n, tipo: novoTipo }])) {
+      setNovoNome('');
+      setMsg(`Grupo "${n}" criado no fim da lista. Use as setas para mudar a posição.`);
+    }
+  }
 
   async function marcarTodos(valor) {
     if (!window.confirm(valor ? 'Marcar TUDO como disponível hoje?' : 'Marcar TUDO como esgotado? (use no começo do dia e depois marque o que tem)')) return;
@@ -289,12 +377,11 @@ function Cardapio({ fb, items, configExiste }) {
     }
   }
 
-  const secoes = [
-    ...CATEGORIAS_ACOMP.map((c) => ({ chave: `a-${c.id}`, titulo: c.nome, tipo: 'acomp', categoria: c.id, lista: items.filter((i) => i.tipo === 'acomp' && i.categoria === c.id) })),
-    { chave: 'p-g1', titulo: 'Proteínas — Grupo 1', tipo: 'proteina', grupo: 'g1', lista: items.filter((i) => i.tipo === 'proteina' && i.grupo === 'g1') },
-    { chave: 'p-g2', titulo: 'Proteínas — Grupo 2', tipo: 'proteina', grupo: 'g2', lista: items.filter((i) => i.tipo === 'proteina' && i.grupo === 'g2') },
-    ...CATEGORIAS_BEBIDA.map((c) => ({ chave: `b-${c.id}`, titulo: c.nome, tipo: 'bebida', categoria: c.id, lista: items.filter((i) => i.tipo === 'bebida' && i.categoria === c.id) })),
-  ];
+  const listaDoGrupo = (g) => {
+    if (g.tipo === 'proteina') return items.filter((i) => i.tipo === 'proteina' && i.grupo === g.id);
+    if (g.tipo === 'pf' || g.tipo === 'porcao') return items.filter((i) => i.tipo === g.tipo);
+    return items.filter((i) => i.tipo === g.tipo && i.categoria === g.id);
+  };
 
   return (
     <>
@@ -309,42 +396,102 @@ function Cardapio({ fb, items, configExiste }) {
       </div>
       {msg && <div className="info">{msg}</div>}
 
-      {secoes.map((s) => (
-        <Secao key={s.chave} fb={fb} secao={s} setMsg={setMsg} />
+      {grupos.map((g, i) => (
+        <Secao
+          key={g.id}
+          fb={fb}
+          grupo={g}
+          lista={listaDoGrupo(g)}
+          posicao={i}
+          total={grupos.length}
+          onMover={moverGrupo}
+          onRenomear={renomearGrupo}
+          onApagar={apagarGrupo}
+          setMsg={setMsg}
+        />
       ))}
+
+      <form className="card" onSubmit={adicionarGrupo}>
+        <h2>Adicionar grupo</h2>
+        <p className="small muted">
+          Crie grupos novos de acompanhamentos, bebidas ou itens avulsos (como a bomboniere). Prato fechado e Porção já existem acima.
+        </p>
+        <div className="inline-form">
+          <input type="text" placeholder="Nome do grupo (ex.: Sobremesas)" value={novoNome} onChange={(e) => setNovoNome(e.target.value)} />
+          <select value={novoTipo} onChange={(e) => setNovoTipo(e.target.value)} style={{ maxWidth: 280 }}>
+            {Object.entries(TIPOS_GRUPO).map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+          </select>
+          <button className="btn small" type="submit">+ Adicionar grupo</button>
+        </div>
+      </form>
     </>
   );
 }
 
-function Secao({ fb, secao, setMsg }) {
-  const lista = [...secao.lista].sort(porOrdem);
+const TEXTO_TIPO = {
+  acomp: 'Acompanhamentos da marmita',
+  proteina: 'Proteínas da marmita (o preço vem da tabela do grupo)',
+  pf: 'Cada prato tem preço Pequena e Grande',
+  porcao: 'Cada porção tem preço Pequena e Grande',
+  bebida: 'Bebidas com preço',
+  avulso: 'Itens avulsos com preço',
+};
+
+function Secao({ fb, grupo, lista: listaBruta, posicao, total, onMover, onRenomear, onApagar, setMsg }) {
+  const lista = [...listaBruta].sort(porOrdem);
   const [nome, setNome] = useState('');
   const [preco, setPreco] = useState('');
+  const [precoG, setPrecoG] = useState('');
   const [volume, setVolume] = useState('');
-  const ehBebida = secao.tipo === 'bebida';
+  const [acrescimo, setAcrescimo] = useState('');
+  const [editando, setEditando] = useState(false);
+  const [novoNome, setNovoNome] = useState(grupo.nome);
+  const ehPrato = grupo.tipo === 'pf' || grupo.tipo === 'porcao';
+  const comPreco = grupo.tipo === 'bebida' || grupo.tipo === 'avulso';
+  const comAcrescimo = grupo.tipo === 'acomp' || grupo.tipo === 'proteina';
 
   async function adicionar(ev) {
     ev.preventDefault();
     setMsg('');
     const n = nome.trim();
     if (!n) return;
-    const dado = { nome: n, tipo: secao.tipo, disponivel: true, ordem: (lista.at(-1)?.ordem ?? 0) + 1 };
-    if (secao.categoria) dado.categoria = secao.categoria;
-    if (secao.grupo) dado.grupo = secao.grupo;
-    if (ehBebida) {
+    const dado = { nome: n, tipo: grupo.tipo, disponivel: true, ordem: (lista.at(-1)?.ordem ?? 0) + 1 };
+    if (grupo.tipo === 'proteina') dado.grupo = grupo.id;
+    else dado.categoria = grupo.id;
+    if (comPreco) {
       const p = parseReais(preco);
       if (!p) {
-        setMsg('Bebida precisa de preço. Informe o valor (ex.: 6,50).');
+        setMsg('Informe o preço (ex.: 6,50).');
         return;
       }
       dado.preco = p;
       dado.volume = volume.trim();
     }
+    if (ehPrato) {
+      const pp = preco.trim() ? parseReais(preco) : null;
+      const pg = precoG.trim() ? parseReais(precoG) : null;
+      if (!pp && !pg) {
+        setMsg('Informe pelo menos um preço: Pequena ou Grande.');
+        return;
+      }
+      if (pp) dado.precoP = pp;
+      if (pg) dado.precoG = pg;
+    }
+    if (comAcrescimo && acrescimo.trim()) {
+      const a = parseReais(acrescimo);
+      if (a === null) {
+        setMsg('Acréscimo inválido. Use um valor como 3,00 ou deixe vazio.');
+        return;
+      }
+      if (a > 0) dado.acrescimo = a;
+    }
     try {
       await addDoc(collection(fb.db, 'items'), dado);
       setNome('');
       setPreco('');
+      setPrecoG('');
       setVolume('');
+      setAcrescimo('');
     } catch (e) {
       setMsg('Não consegui salvar o item.');
     }
@@ -364,20 +511,52 @@ function Secao({ fb, secao, setMsg }) {
     await batch.commit().catch(() => setMsg('Não consegui reordenar.'));
   }
 
+  async function salvarNome() {
+    if (await onRenomear(grupo.id, novoNome)) setEditando(false);
+  }
+
   return (
     <div className="card">
-      <h2>{secao.titulo}</h2>
+      <div className="row spread">
+        {editando ? (
+          <div className="inline-form" style={{ flex: 1, marginTop: 0 }}>
+            <input type="text" value={novoNome} onChange={(e) => setNovoNome(e.target.value)} />
+            <button className="btn small" onClick={salvarNome}>Salvar</button>
+            <button className="btn secondary small" onClick={() => { setNovoNome(grupo.nome); setEditando(false); }}>Cancelar</button>
+          </div>
+        ) : (
+          <h2 style={{ margin: 0 }}>{grupo.nome}</h2>
+        )}
+        {!editando && (
+          <div className="row">
+            <button className="btn secondary small" disabled={posicao === 0} onClick={() => onMover(posicao, -1)} aria-label="Subir grupo">↑ Subir</button>
+            <button className="btn secondary small" disabled={posicao === total - 1} onClick={() => onMover(posicao, 1)} aria-label="Descer grupo">↓ Descer</button>
+            <button className="btn secondary small" onClick={() => setEditando(true)}>Editar grupo</button>
+            {!grupo.fixo && <button className="btn danger small" onClick={() => onApagar(grupo)}>Apagar grupo</button>}
+          </div>
+        )}
+      </div>
+      <p className="small muted" style={{ margin: '4px 0 8px' }}>{TEXTO_TIPO[grupo.tipo]}</p>
       {lista.length === 0 && <p className="muted small">Nenhum item cadastrado.</p>}
       {lista.map((it, i) => (
         <ItemLinha key={it.id} fb={fb} it={it} i={i} total={lista.length} mover={mover} setMsg={setMsg} />
       ))}
       <form className="inline-form" onSubmit={adicionar}>
-        <input type="text" placeholder={ehBebida ? 'Nome da bebida' : 'Nome do item'} value={nome} onChange={(e) => setNome(e.target.value)} />
-        {ehBebida && (
+        <input type="text" placeholder="Nome do item" value={nome} onChange={(e) => setNome(e.target.value)} />
+        {comPreco && (
           <>
-            <input type="text" placeholder="Volume (ex.: 350 ml)" value={volume} onChange={(e) => setVolume(e.target.value)} style={{ maxWidth: 170 }} />
+            <input type="text" placeholder={grupo.tipo === 'bebida' ? 'Volume (ex.: 350 ml)' : 'Descrição (opcional)'} value={volume} onChange={(e) => setVolume(e.target.value)} style={{ maxWidth: 170 }} />
             <input type="text" inputMode="decimal" placeholder="Preço" value={preco} onChange={(e) => setPreco(e.target.value)} style={{ maxWidth: 110 }} />
           </>
+        )}
+        {ehPrato && (
+          <>
+            <input type="text" inputMode="decimal" placeholder="Preço Pequena" value={preco} onChange={(e) => setPreco(e.target.value)} style={{ maxWidth: 140 }} />
+            <input type="text" inputMode="decimal" placeholder="Preço Grande" value={precoG} onChange={(e) => setPrecoG(e.target.value)} style={{ maxWidth: 140 }} />
+          </>
+        )}
+        {comAcrescimo && (
+          <input type="text" inputMode="decimal" placeholder="Acréscimo R$ (se tiver)" value={acrescimo} onChange={(e) => setAcrescimo(e.target.value)} style={{ maxWidth: 190 }} />
         )}
         <button className="btn small" type="submit">Adicionar</button>
       </form>
@@ -389,20 +568,43 @@ function ItemLinha({ fb, it, i, total, mover, setMsg }) {
   const [edit, setEdit] = useState(false);
   const [nome, setNome] = useState(it.nome);
   const [preco, setPreco] = useState(centavosParaCampo(it.preco));
+  const [precoP, setPrecoP] = useState(centavosParaCampo(it.precoP));
+  const [precoG, setPrecoG] = useState(centavosParaCampo(it.precoG));
   const [volume, setVolume] = useState(it.volume || '');
-  const ehBebida = it.tipo === 'bebida';
+  const [acrescimo, setAcrescimo] = useState(centavosParaCampo(it.acrescimo));
+  const comPreco = it.tipo === 'bebida' || it.tipo === 'avulso';
+  const ehPrato = it.tipo === 'pf' || it.tipo === 'porcao';
+  const comAcrescimo = it.tipo === 'acomp' || it.tipo === 'proteina';
 
   async function salvar() {
     const dado = { nome: nome.trim() };
     if (!dado.nome) return;
-    if (ehBebida) {
+    if (comPreco) {
       const p = parseReais(preco);
       if (!p) {
-        setMsg('Informe um preço válido para a bebida.');
+        setMsg('Informe um preço válido.');
         return;
       }
       dado.preco = p;
       dado.volume = volume.trim();
+    }
+    if (ehPrato) {
+      const pp = precoP.trim() ? parseReais(precoP) : null;
+      const pg = precoG.trim() ? parseReais(precoG) : null;
+      if (!pp && !pg) {
+        setMsg('Informe pelo menos um preço: Pequena ou Grande.');
+        return;
+      }
+      dado.precoP = pp || deleteField();
+      dado.precoG = pg || deleteField();
+    }
+    if (comAcrescimo) {
+      const a = acrescimo.trim() ? parseReais(acrescimo) : 0;
+      if (a === null) {
+        setMsg('Acréscimo inválido. Use um valor como 3,00 ou deixe vazio.');
+        return;
+      }
+      dado.acrescimo = a > 0 ? a : deleteField();
     }
     try {
       await updateDoc(doc(fb.db, 'items', it.id), dado);
@@ -421,17 +623,34 @@ function ItemLinha({ fb, it, i, total, mover, setMsg }) {
     return (
       <div className="inline-form" style={{ borderBottom: '1px solid var(--line)', paddingBottom: 10 }}>
         <input type="text" value={nome} onChange={(e) => setNome(e.target.value)} />
-        {ehBebida && (
+        {comPreco && (
           <>
-            <input type="text" value={volume} onChange={(e) => setVolume(e.target.value)} style={{ maxWidth: 140 }} />
+            <input type="text" value={volume} placeholder="Volume / descrição" onChange={(e) => setVolume(e.target.value)} style={{ maxWidth: 140 }} />
             <input type="text" inputMode="decimal" value={preco} onChange={(e) => setPreco(e.target.value)} style={{ maxWidth: 100 }} />
           </>
+        )}
+        {ehPrato && (
+          <>
+            <input type="text" inputMode="decimal" placeholder="Pequena" value={precoP} onChange={(e) => setPrecoP(e.target.value)} style={{ maxWidth: 110 }} />
+            <input type="text" inputMode="decimal" placeholder="Grande" value={precoG} onChange={(e) => setPrecoG(e.target.value)} style={{ maxWidth: 110 }} />
+          </>
+        )}
+        {comAcrescimo && (
+          <input type="text" inputMode="decimal" placeholder="Acréscimo R$" value={acrescimo} onChange={(e) => setAcrescimo(e.target.value)} style={{ maxWidth: 130 }} />
         )}
         <button className="btn small" onClick={salvar}>Salvar</button>
         <button className="btn secondary small" onClick={() => setEdit(false)}>Cancelar</button>
       </div>
     );
   }
+
+  const detalhe = comPreco
+    ? ` ${it.volume || ''} — ${formatBRL(it.preco)}`
+    : ehPrato
+      ? ` — P ${it.precoP ? formatBRL(it.precoP) : '—'} · G ${it.precoG ? formatBRL(it.precoG) : '—'}`
+      : it.acrescimo > 0
+        ? ` — acréscimo ${formatBRL(it.acrescimo)}`
+        : '';
 
   return (
     <div className="item-line">
@@ -443,7 +662,7 @@ function ItemLinha({ fb, it, i, total, mover, setMsg }) {
         />
         <span style={{ opacity: it.disponivel === false ? 0.5 : 1 }}>
           {it.nome}
-          {ehBebida ? ` ${it.volume || ''} — ${formatBRL(it.preco)}` : ''}
+          {detalhe}
         </span>
       </label>
       <div className="row">
@@ -459,7 +678,7 @@ function ItemLinha({ fb, it, i, total, mover, setMsg }) {
 
 /* ----------------------------------------------------------- Configurações */
 
-function Configuracoes({ fb, config }) {
+function Configuracoes({ fb, config, msg, setMsg }) {
   const [f, setF] = useState({
     nome: config.nome,
     whatsapp: config.whatsapp,
@@ -472,8 +691,13 @@ function Configuracoes({ fb, config }) {
     grupoSemProteina: config.grupoSemProteina,
     precoSemProteinaConfirmado: Boolean(config.precoSemProteinaConfirmado),
     bairros: config.bairros.map((b) => ({ nome: b.nome, taxa: centavosParaCampo(b.taxa) })),
+    semArrozAtivo: config.semArrozAtivo !== false,
+    precoSemArroz: centavosParaCampo(config.precoSemArroz),
+    pixTipo: config.pix.tipoChave,
+    pixChave: config.pix.chave,
+    pixFavorecido: config.pix.favorecido,
+    pixBanco: config.pix.banco,
   });
-  const [msg, setMsg] = useState('');
   const [erros, setErros] = useState([]);
 
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
@@ -496,6 +720,8 @@ function Configuracoes({ fb, config }) {
       }
       bairros.push({ nome: b.nome.trim(), taxa: t });
     }
+    const semArroz = f.precoSemArroz.trim() ? parseReais(f.precoSemArroz) : 0;
+    if (semArroz === null) e.push('O acréscimo do "Sem arroz" está inválido (use um valor como 1,00).');
     const nomes = bairros.map((b) => b.nome.toLowerCase());
     if (new Set(nomes).size !== nomes.length) e.push('Há bairros repetidos na tabela.');
     setErros(e);
@@ -511,9 +737,18 @@ function Configuracoes({ fb, config }) {
       precoSemProteinaConfirmado: f.precoSemProteinaConfirmado,
       bairros,
       maxAcompanhamentos: 6,
+      semArrozAtivo: f.semArrozAtivo,
+      precoSemArroz: semArroz,
+      pix: {
+        tipoChave: f.pixTipo,
+        chave: f.pixChave.trim(),
+        favorecido: f.pixFavorecido.trim(),
+        banco: f.pixBanco.trim(),
+      },
     };
     try {
-      await setDoc(doc(fb.db, 'config', 'restaurante'), dado);
+      // merge: mantém os grupos do cardápio salvos no mesmo documento
+      await setDoc(doc(fb.db, 'config', 'restaurante'), dado, { merge: true });
       setMsg('Configurações salvas.');
     } catch (err) {
       setMsg('Não consegui salvar. Confira as regras do Firestore e o e-mail autorizado.');
@@ -564,6 +799,41 @@ function Configuracoes({ fb, config }) {
             Confirmo esse preço (só assim a opção “Sem proteína” aparece para o cliente)
           </label>
         </p>
+      </div>
+
+      <div className="card">
+        <h2>Opção “Sem arroz”</h2>
+        <p className="small muted">Aparece na montagem da marmita. O valor é somado ao preço da marmita.</p>
+        <p>
+          <label className="switch">
+            <input type="checkbox" checked={f.semArrozAtivo} onChange={(e) => set('semArrozAtivo', e.target.checked)} />
+            Oferecer “Sem arroz”
+          </label>
+        </p>
+        <label className="field" htmlFor="sa">Acréscimo (R$)</label>
+        <input id="sa" type="text" inputMode="decimal" value={f.precoSemArroz} onChange={(e) => set('precoSemArroz', e.target.value)} style={{ maxWidth: 160 }} />
+        <p className="small muted">Para cobrar acréscimo em outros itens, use o campo “Acréscimo” ao cadastrar o item no Cardápio.</p>
+      </div>
+
+      <div className="card">
+        <h2>Dados do Pix</h2>
+        <p className="small muted">Aparecem para o cliente quando ele escolhe pagar com Pix, com o botão “Copiar chave Pix”. Se a chave ficar vazia, a caixa não aparece.</p>
+        <label className="field" htmlFor="pf">Nome do favorecido (quem recebe)</label>
+        <input id="pf" type="text" value={f.pixFavorecido} onChange={(e) => set('pixFavorecido', e.target.value)} />
+        <div className="grid2">
+          <div>
+            <label className="field" htmlFor="pt">Tipo de chave</label>
+            <select id="pt" value={f.pixTipo} onChange={(e) => set('pixTipo', e.target.value)}>
+              {TIPOS_CHAVE_PIX.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="field" htmlFor="pb">Banco</label>
+            <input id="pb" type="text" value={f.pixBanco} onChange={(e) => set('pixBanco', e.target.value)} />
+          </div>
+        </div>
+        <label className="field" htmlFor="pc">Chave Pix</label>
+        <input id="pc" type="text" value={f.pixChave} onChange={(e) => set('pixChave', e.target.value)} />
       </div>
 
       <div className="card">

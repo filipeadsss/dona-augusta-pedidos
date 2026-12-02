@@ -174,3 +174,63 @@ test('verificarPedido detecta divergências', () => {
   preco.marmitas[0].preco = 1;
   assert.ok(verificarPedido(preco, config).length > 0);
 });
+
+/* ---------- Prato fechado, porção, acréscimos e avulsos ---------- */
+import { REF_SEM_ARROZ, calcularPedido as calc2, montarAcrescimos, precoPrato, soma } from '../src/lib/pricing.js';
+import { GRUPOS_PADRAO, gruposOrdenados, mesclarConfig as mesclar2 } from '../src/lib/defaults.js';
+
+test('preço de prato fechado e porção por tamanho', () => {
+  const it = { precoP: 1800, precoG: 2400 };
+  assert.equal(precoPrato(it, 'P'), 1800);
+  assert.equal(precoPrato(it, 'G'), 2400);
+  assert.equal(precoPrato({ precoP: 1800 }, 'G'), null);
+  assert.equal(precoPrato({ precoP: 0, precoG: 100 }, 'P'), null);
+  assert.equal(precoPrato(it, 'X'), null);
+});
+
+test('sem arroz custa o valor configurado e itens com acréscimo somam por cima', () => {
+  const config = mesclar2({});
+  const itens = new Map([['Camarão', { acrescimo: 500 }], ['Arroz', {}]]);
+  let a = montarAcrescimos({ nomes: ['Arroz', 'Camarão'], semArroz: true, itensPorNome: itens, config });
+  assert.deepEqual(a.map((x) => [x.nome, x.valor]), [['Sem arroz', 100], ['Camarão', 500]]);
+  assert.equal(soma(a), 600);
+  assert.equal(a[0].ref, REF_SEM_ARROZ);
+  a = montarAcrescimos({ nomes: ['Arroz'], semArroz: false, itensPorNome: itens, config });
+  assert.deepEqual(a, []);
+  // desligado nas configurações: não cobra
+  a = montarAcrescimos({ nomes: [], semArroz: true, itensPorNome: itens, config: mesclar2({ semArrozAtivo: false }) });
+  assert.deepEqual(a, []);
+});
+
+test('acréscimo já cobrado é mantido mesmo se o valor do cadastro mudar', () => {
+  const config = mesclar2({ precoSemArroz: 300 });
+  const atuais = [{ ref: REF_SEM_ARROZ, nome: 'Sem arroz', valor: 100 }];
+  const a = montarAcrescimos({ nomes: [], semArroz: true, atuais, itensPorNome: new Map(), config });
+  assert.equal(a[0].valor, 100);
+});
+
+test('total do pedido soma marmitas, pratos, bebidas, avulsos e entrega uma única vez', () => {
+  const r = calc2({
+    marmitas: [{ preco: 2600 }],
+    pratos: [{ preco: 1800 }],
+    bebidas: [{ precoUnit: 500, qtd: 2 }],
+    avulsos: [{ precoUnit: 350, qtd: 3 }],
+    tipo: 'entrega',
+    taxaEntrega: 500,
+  });
+  assert.equal(r.subtotal, 2600 + 1800 + 1000 + 1050);
+  assert.equal(r.total, r.subtotal + 500);
+  const sem = calc2({ marmitas: [], bebidas: [], tipo: 'retirada' });
+  assert.equal(sem.total, 0);
+});
+
+test('grupos: padrão tem Bomboniere no fim e grupos fixos nunca somem', () => {
+  assert.equal(GRUPOS_PADRAO.at(-1).nome, 'Bomboniere');
+  assert.equal(GRUPOS_PADRAO.at(-1).tipo, 'avulso');
+  assert.deepEqual(['pf', 'porcao'].every((id) => GRUPOS_PADRAO.some((g) => g.id === id)), true);
+  const salvo = [{ id: 'sucos', nome: 'Sucos naturais', tipo: 'bebida', ordem: 1 }];
+  const lista = gruposOrdenados(salvo);
+  assert.equal(lista[0].nome, 'Sucos naturais');
+  for (const id of ['g1', 'g2', 'pf', 'porcao']) assert.ok(lista.some((g) => g.id === id), `faltou ${id}`);
+  assert.equal(mesclar2({}).grupos.length, GRUPOS_PADRAO.length);
+});
